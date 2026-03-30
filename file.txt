@@ -1,0 +1,193 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <PubSubClient.h>
+#include <TinyGPS++.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+// WIFI
+const char* ssid = "iPhone";
+const char* password = "111111111";
+
+// AWS IoT
+const char* mqtt_server = "a11az7prbqml0y-ats.iot.eu-north-1.amazonaws.com";
+const int mqtt_port = 8883;
+const char* topic = "gps/tracker";
+
+// LCD
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// GPS
+TinyGPSPlus gps;
+HardwareSerial gpsSerial(2);
+
+// Pins
+#define RXD2 4
+#define TXD2 2
+
+WiFiClientSecure net;
+PubSubClient client(net);
+
+// 🔐 CERTIFICATES (PASTE YOURS HERE)
+const char* root_ca = R"EOF(
+-----BEGIN CERTIFICATE-----
+MIIDQTCCAimgAwIBAgITBmyfz5m/jAo54vB4ikPmljZbyjANBgkqhkiG9w0BAQsF
+ADA5MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6
+b24gUm9vdCBDQSAxMB4XDTE1MDUyNjAwMDAwMFoXDTM4MDExNzAwMDAwMFowOTEL
+MAkGA1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJv
+b3QgQ0EgMTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALJ4gHHKeNXj
+ca9HgFB0fW7Y14h29Jlo91ghYPl0hAEvrAIthtOgQ3pOsqTQNroBvo3bSMgHFzZM
+9O6II8c+6zf1tRn4SWiw3te5djgdYZ6k/oI2peVKVuRF4fn9tBb6dNqcmzU5L/qw
+IFAGbHrQgLKm+a/sRxmPUDgH3KKHOVj4utWp+UhnMJbulHheb4mjUcAwhmahRWa6
+VOujw5H5SNz/0egwLX0tdHA114gk957EWW67c4cX8jJGKLhD+rcdqsq08p8kDi1L
+93FcXmn/6pUCyziKrlA4b9v7LWIbxcceVOF34GfID5yHI9Y/QCB/IIDEgEw+OyQm
+jgSubJrIqg0CAwEAAaNCMEAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMC
+AYYwHQYDVR0OBBYEFIQYzIU07LwMlJQuCFmcx7IQTgoIMA0GCSqGSIb3DQEBCwUA
+A4IBAQCY8jdaQZChGsV2USggNiMOruYou6r4lK5IpDB/G/wkjUu0yKGX9rbxenDI
+U5PMCCjjmCXPI6T53iHTfIUJrU6adTrCC2qJeHZERxhlbI1Bjjt/msv0tadQ1wUs
+N+gDS63pYaACbvXy8MWy7Vu33PqUXHeeE6V/Uq2V8viTO96LXFvKWlJbYK8U90vv
+o/ufQJVtMVT8QtPHRh8jrdkPSHCa2XV4cdFyQzR1bldZwgJcJmApzyMZFo6IQ6XU
+5MsI+yMRQ+hDKXJioaldXgjUkK642M4UwtBV8ob2xJNDd2ZhwLnoQdeXeGADbkpy
+rqXRfboQnoZsG4q5WTP468SQvvG5
+-----END CERTIFICATE-----
+)EOF";
+
+const char* device_cert = R"EOF(
+-----BEGIN CERTIFICATE-----
+MIIDWTCCAkGgAwIBAgIUbIahTPMXJFA2m+4jrQxq9pFVaZ8wDQYJKoZIhvcNAQEL
+BQAwTTFLMEkGA1UECwxCQW1hem9uIFdlYiBTZXJ2aWNlcyBPPUFtYXpvbi5jb20g
+SW5jLiBMPVNlYXR0bGUgU1Q9V2FzaGluZ3RvbiBDPVVTMB4XDTI2MDMyNzE4NDAw
+MloXDTQ5MTIzMTIzNTk1OVowHjEcMBoGA1UEAwwTQVdTIElvVCBDZXJ0aWZpY2F0
+ZTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANbcHOf2V5B/pJLWXvwc
+Ym+3zcCBpQPLDcQ5kw2/6uKNxfUjogRvm7fk7d2U1gWZLdYjmxlQVxje9gu7hxdP
+b7IO/a1j+g9kku35NBLiYqVtEvWn9E79tCNmWat7V8D43BFiYOz+Uv/ErzQ6a2BO
+nDMEe6c+0DO5OmTJ9vTW6BqvxcNYwXuEpWORk1AgBbf/S7Q8ptvD4lWvgX6lLlPK
+451HO/yk06RrtBW+mjfzaEPFQulKdgsNT1c6s5VMNHPJRyjz7KOEzGYjfStOcz/c
+Z9iJqQqcCuJ3yBx/lClD5k+eeb1vViKFQz2IRZUWXBkA0AgntdYDMMj9n9uUv9A0
+51cCAwEAAaNgMF4wHwYDVR0jBBgwFoAU94okYfMsajWVDfSymKzWCAYRVDYwHQYD
+VR0OBBYEFDS8IO5DY32G9espKib5oJDtwLJ6MAwGA1UdEwEB/wQCMAAwDgYDVR0P
+AQH/BAQDAgeAMA0GCSqGSIb3DQEBCwUAA4IBAQBIw8IJD27WHcvH/5WYfZPWuFq5
+04lpJ9Dar3JJpgzIHm2B9jHetByrd1gGqlm6xZNfaXa/7KiBAl/HP2x6i1RNEZpT
+FbsD7rAzLWdLbVoKubRBMqxH9kSSpTGL0BTGgd0GNFcz+H1Ft5B2Vz0mep8go7Zs
+PWV4FmgBu/Lhz+YZpTwZtAAmMIRs18SXC3JT0buyMEho9blgynpdnhwJiQ+RPUln
+4AAJjOOYQVRMKpaskKWC3+HQob5nXgCmNDDg17eXajLo8s2bakIQlDmCnB9yyrUU
+xgQGwtf94x9EpkVtsw/ydw+mz1vMNpD0OH9OXX62fIsExo4e2ss32nWSVU5p
+-----END CERTIFICATE-----
+)EOF";
+
+const char* private_key = R"EOF(
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEA1twc5/ZXkH+kktZe/Bxib7fNwIGlA8sNxDmTDb/q4o3F9SOi
+BG+bt+Tt3ZTWBZkt1iObGVBXGN72C7uHF09vsg79rWP6D2SS7fk0EuJipW0S9af0
+Tv20I2ZZq3tXwPjcEWJg7P5S/8SvNDprYE6cMwR7pz7QM7k6ZMn29NboGq/Fw1jB
+e4SlY5GTUCAFt/9LtDym28PiVa+BfqUuU8rjnUc7/KTTpGu0Fb6aN/NoQ8VC6Up2
+Cw1PVzqzlUw0c8lHKPPso4TMZiN9K05zP9xn2ImpCpwK4nfIHH+UKUPmT555vW9W
+IoVDPYhFlRZcGQDQCCe11gMwyP2f25S/0DTnVwIDAQABAoIBAQCtNQSYep5cfonN
+VcN8ueUg6quTZPAB/s86QK+rhet0d5X96JvTt6VwubyHxFREbxfkaQ+/eGS+R/9R
+tftRb1g70pnuDYqongtUjHDOSHH9qdB++MaaZyuw3fGrq+MyTWwbF5PLebqvNX+I
+OxAUs0p4VkTYrmppSAkq9yV+e0DhQRZLRpfBki3pGqlyM6M2SNVpjydcvIYAKilH
+LTHzChexdYYsNzzOxUo6d4ajnLLvjQUIKsFvRlJL47N930BZRy89KqQFMh9PuQ6C
+JsH4sbHoe+s/5XVlcBS6z9Fq6/R+KrXIdlFAElML9qqMIyhmEgO2V1lc4oat3PbE
+2A72YzQBAoGBAP9eGYtDIAi3lb40+H3ZE/ESZw785pyEVg2k5QkHP37NnwrnNMZT
+q1trxstKAUVnjFQKC7/PdlUBGSTNRoWu1NyaYG1sc33RJKguej8d1BqG+ZADK3Mh
+uxRKpuOM096PNpZyep4VhsxEiLr17vIFL8XT0CCVChuLAxZ5XCLgxB5RAoGBANdk
+VOe4u4Y2GTQYEUD2Hp8UFvIOcrwkiXmA8uIAvZSXJuoPF8fSDyZFe3JiOQsTu7Ox
+RXzj8dV/49kL2LmBKHlr33gpKQJI5i+4MMDF1TyZwLCyE8PkOABdiAAuXAfbi3RV
+cPNUTZtDsFpinXf85SZiawtPQhkKBEhn4uzgAHknAoGAbhXGtT4upRNfPivfo4Dd
+E+N3AgML9xUlc6ROB+JUAPnrQewB2C1hhXukqyYv/hdxaxkZj4qD3IkoqbDEYgTI
+RoFWaFWERAzQ3J+Mm4DkWrstAmQbavpzh3/XCek/vIXIZnrbWSK2hYBV4SL76uFJ
+guKYqjMVtGHs5tdSXMbARMECgYB3z9im2Qx+2ILmhmi6kO1xobQtyzmpTE2oZ8Ez
+VCQgjn/X/LNGtKM2r7m+Y8LFVaG4j+hOU2GHWE9+wWc5sQ25lPbGmWa1XaWlb7i2
+0pUN05zq7POvqLg6A80OBLuup0IIYSqmQAO3VUy4ylg7kVJKKr7OmLT0xqyhNiB1
+kRjSSwKBgFQZE0RhDiiCtl4C0XErnv534uAHn/xJnOqUUjZFPs29Y2IdgJ6RO0yn
+BUh4Q1xGKY36Y4Ioc+O9FrhxhG5hO5OGQQ4GU//j7d9VIeO/rLVOMwtQyXHnipHh
+Y7D4cZdFySjenJBZquGE3L2oVXo1HSfK82OgSLwBwEjnk+UToioA
+-----END RSA PRIVATE KEY-----
+)EOF";
+
+
+void connectAWS() {
+  net.setCACert(root_ca);
+  net.setCertificate(device_cert);
+  net.setPrivateKey(private_key);
+
+  client.setServer(mqtt_server, mqtt_port);
+
+  while (!client.connected()) {
+    Serial.print("Connecting to AWS...");
+    if (client.connect("ESP32Client")) {
+      Serial.println("Connected!");
+    } else {
+      Serial.print("Failed: ");
+      Serial.println(client.state());
+      delay(2000);
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  // GPS
+  gpsSerial.begin(9600, SERIAL_8N1, RXD2, TXD2);
+
+  // LCD
+  Wire.begin(21, 22);
+  lcd.init();
+  lcd.backlight();
+
+  lcd.setCursor(0,0);
+  lcd.print("Starting...");
+
+  // WiFi
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println("\nWiFi Connected");
+
+  lcd.clear();
+  lcd.print("WiFi Connected");
+
+  connectAWS();
+}
+
+void loop() {
+  client.loop();
+
+  while (gpsSerial.available()) {
+    gps.encode(gpsSerial.read());
+  }
+
+  if (gps.location.isValid()) {
+    float lat = gps.location.lat();
+    float lon = gps.location.lng();
+
+    // Serial
+    Serial.print("Lat: "); Serial.println(lat, 6);
+    Serial.print("Lon: "); Serial.println(lon, 6);
+
+    // LCD DISPLAY 🔥
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("Lat:");
+    lcd.print(lat, 4);
+
+    lcd.setCursor(0, 1);
+    lcd.print("Lon:");
+    lcd.print(lon, 4);
+
+    // AWS SEND
+    String payload = "{";
+    payload += "\"animal_id\":\"Deer_01\",";
+    payload += "\"lat\":" + String(lat, 6) + ",";
+    payload += "\"lon\":" + String(lon, 6);
+    payload += "}";
+
+    client.publish(topic, payload.c_str());
+
+    delay(5000);
+  }
+}
